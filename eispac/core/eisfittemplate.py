@@ -14,6 +14,7 @@ else:
     import tomli as tomllib
 
 from eispac.data import get_fit_template_filepath
+from eispac.core.safe_tie import is_safe_tied
 
 class EISFitTemplate:
     """Multigaussian fitting template for use with MPFIT and `~eispac.core.fit_spectra`
@@ -241,6 +242,12 @@ class EISFitTemplate:
                             # Overwrite if given wrong shape
                             self.parinfo[p][KEY] = copy.deepcopy(VALUE)
                             print_limit_warning = True
+            tied_value = str(self.parinfo[p].get('tied', '')).strip()
+            if tied_value != '' and not is_safe_tied(tied_value):
+                print(f'Warning: rejected unsafe tied expression for parameter '
+                      +f'index {p}: {tied_value!r}. Resetting to default.',
+                      file=sys.stderr)
+                self.parinfo[p]['tied'] = copy.deepcopy(default_parinfo['tied'])
 
         if print_limit_warning:
             print(f'Warning: incorrect length of "limited" and/or "limits" '
