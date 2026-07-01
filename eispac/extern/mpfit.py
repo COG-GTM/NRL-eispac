@@ -403,6 +403,7 @@ __all__ = ['mpfit']
 import numpy
 import types
 import scipy.linalg.blas
+from eispac.core.safe_tie import eval_tied
 
 #	 Original FORTRAN documentation
 #	 **********
@@ -2235,8 +2236,7 @@ class mpfit:
 		for i in range(len(ptied)):
 			if ptied[i] == '':
 				continue
-			cmd = 'p[' + str(i) + '] = ' + ptied[i]
-			exec(cmd)
+			p[i] = eval_tied(ptied[i], p)
 		return p
 
 
