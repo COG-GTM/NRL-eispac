@@ -400,9 +400,86 @@ Added full Python 3 compatibility (Sergey Koposov, Feb 2017)
 
 __all__ = ['mpfit']
 
+import ast
+import operator
 import numpy
 import types
 import scipy.linalg.blas
+
+# Operators permitted inside a "tied" parameter expression. Anything not
+# listed here (function calls, attribute access, names other than the
+# parameter array, etc.) is rejected by _safe_eval_tied below.
+_MPFIT_TIED_BINOPS = {
+	ast.Add: operator.add,
+	ast.Sub: operator.sub,
+	ast.Mult: operator.mul,
+	ast.Div: operator.truediv,
+	ast.FloorDiv: operator.floordiv,
+	ast.Mod: operator.mod,
+	ast.Pow: operator.pow,
+}
+_MPFIT_TIED_UNARYOPS = {
+	ast.UAdd: operator.pos,
+	ast.USub: operator.neg,
+}
+
+
+def _safe_eval_tied(expr, p):
+	"""Safely evaluate an MPFIT 'tied' parameter expression.
+
+	Only numeric literals, arithmetic operators (+, -, *, /, //, %, **) and
+	references to the parameter array ``p`` indexed by integer constants (e.g.
+	``p[1]``) are permitted. Any other syntax raises ``ValueError``.
+
+	This replaces the previous ``exec()``-based evaluation of the 'tied'
+	string, which allowed arbitrary code execution when the expression came
+	from an untrusted fit template file.
+	"""
+	# Translate the IDL/pow "^" notation into Python "**" (matches the
+	# behaviour of generate_astropy_model).
+	expr = expr.replace('^', '**')
+
+	def _index(node):
+		# In Python < 3.9 the subscript is wrapped in an ast.Index node.
+		if isinstance(node, getattr(ast, 'Index', ())):
+			node = node.value
+		val = _eval(node)
+		if isinstance(val, bool) or not isinstance(val, int):
+			raise ValueError('tied parameter index must be an integer: '
+							  + repr(expr))
+		return val
+
+	def _eval(node):
+		if isinstance(node, ast.Expression):
+			return _eval(node.body)
+		if isinstance(node, ast.Constant):
+			if isinstance(node.value, bool) \
+					or not isinstance(node.value, (int, float)):
+				raise ValueError('unsupported constant in tied parameter'
+								  ' expression: ' + repr(expr))
+			return node.value
+		if isinstance(node, ast.BinOp) and type(node.op) in _MPFIT_TIED_BINOPS:
+			return _MPFIT_TIED_BINOPS[type(node.op)](_eval(node.left),
+													 _eval(node.right))
+		if isinstance(node, ast.UnaryOp) \
+				and type(node.op) in _MPFIT_TIED_UNARYOPS:
+			return _MPFIT_TIED_UNARYOPS[type(node.op)](_eval(node.operand))
+		if isinstance(node, ast.Subscript):
+			if not (isinstance(node.value, ast.Name)
+					and node.value.id == 'p'):
+				raise ValueError('only references to the parameter array "p"'
+								  ' are allowed in tied parameter expressions: '
+								  + repr(expr))
+			return p[_index(node.slice)]
+		raise ValueError('unsupported expression in tied parameter: '
+						  + repr(expr))
+
+	try:
+		tree = ast.parse(expr, mode='eval')
+	except SyntaxError:
+		raise ValueError('could not parse tied parameter expression: '
+						 + repr(expr))
+	return _eval(tree)
 
 #	 Original FORTRAN documentation
 #	 **********
@@ -2235,8 +2312,10 @@ class mpfit:
 		for i in range(len(ptied)):
 			if ptied[i] == '':
 				continue
-			cmd = 'p[' + str(i) + '] = ' + ptied[i]
-			exec(cmd)
+			# Evaluate the (untrusted) 'tied' expression with a restricted
+			# arithmetic evaluator instead of exec() to prevent arbitrary
+			# code execution from template files.
+			p[i] = _safe_eval_tied(ptied[i], p)
 		return p
 
 
